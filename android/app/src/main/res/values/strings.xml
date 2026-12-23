@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Piano Chords</string>
+    <string name="title_activity_main">Piano Chords</string>
+    <string name="package_name">com.pianochords.app</string>
+    <string name="custom_url_scheme">com.pianochords.app</string>
+</resources>
