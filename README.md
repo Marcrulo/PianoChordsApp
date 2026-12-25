@@ -92,16 +92,19 @@ The whole flow was checked on it: search, song, favorite, and offline reopen in 
 
 ## Smooth voicings
 
-`src/piano/voicing.ts` picks **one left-hand voicing per chord** for the whole song:
+`src/piano/voicing.ts` picks a **left-hand voicing for every chord position** in the song:
 
 1. **Candidates**: every closed-position inversion of the chord with its lowest note between A2 and A3 (the left hand's register below middle C).
    Chords with more than four notes are thinned (the fifth goes first). A slash chord keeps its bass as the
    lowest note (`C/E` = E G C; `Am/G` = G under an A minor shape).
 2. **Cost of a chord change**: fingers are matched in order (they cannot cross). A note under the same key
    costs nothing; each finger that moves costs 10 plus the semitones it travels; added or lifted notes cost 14.
-3. **Song-wide choice**: the cost of every chord change in the sheet, weighted by how often it happens, plus a
+3. **Usual shape per chord**: the cost of every chord change in the sheet, weighted by how often it happens, plus a
    small pull towards the middle of the range. The best combination is found exactly for normal songs
    (branch and bound) and by coordinate descent when a song has very many distinct chords.
+4. **Choice per position**: the same chord may use another inversion where that makes the changes around it
+   easier. Leaving the usual shape costs `SWITCH_COST` (10, about one finger move) each time, so chords keep one
+   familiar shape unless switching clearly pays off. The cheapest path through the song is found exactly.
 
 Result for C G Am F: C E G → B D G → C E A → C F A. For A ↔ E: C# E A ↔ B E G#, with the shared E held.
 Voicings are recomputed after transposing. Tap a chord to see its left-hand fingering (5 = little finger) and

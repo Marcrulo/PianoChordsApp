@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseChord } from '../src/music/chord';
 import { renderKeyboard } from '../src/piano/keyboard';
-import { candidates, chordDiff, fingering, moveBetween, smoothVoicings, standaloneVoicing, type Voicing } from '../src/piano/voicing';
+import { candidates, chordDiff, fingering, moveBetween, positionVoicings, smoothVoicings, standaloneVoicing, type Voicing } from '../src/piano/voicing';
 import { chordSequence, parseSheet } from '../src/sheet/parser';
 
 const ch = (n: string) => parseChord(n)!;
@@ -92,6 +92,55 @@ describe('smoothVoicings', () => {
 
   it('skips things that are not chords', () => {
     expect(smoothVoicings(['C', 'N.C.', 'G'], parseChord).voicings.has('N.C.')).toBe(false);
+  });
+});
+
+describe('positionVoicings', () => {
+  const ms = (v: Voicing | null) => v!.notes.map((n) => n.midi);
+  const travel = (vs: (Voicing | null)[]) =>
+    vs.slice(1).reduce((sum, v, i) => sum + moveBetween(ms(vs[i]), ms(v)).cost, 0);
+  // Verse and chorus of a real song: the same chords, reached from different places.
+  const song = [
+    ...['Em', 'C', 'D', 'Asus4', 'Am', 'Em', 'C', 'D', 'Asus4', 'A', 'Em', 'D', 'A', 'D', 'C', 'D', 'C', 'Cadd9'],
+    ...['G', 'D/F#', 'Em7', 'Cadd9', 'G', 'D/F#', 'Em7', 'Cadd9', 'G', 'D/F#', 'Em7', 'Cadd9', 'Bm7', 'Bb', 'C'],
+  ];
+  const usual = smoothVoicings(song, parseChord).voicings;
+  const shapes = (vs: (Voicing | null)[], n: string) =>
+    new Set(vs.filter((_, i) => song[i] === n).map((v) => ms(v).join()));
+
+  it('may play one chord in different inversions in different places', () => {
+    const vs = positionVoicings(song, parseChord, 0);
+    expect([...new Set(song)].some((n) => shapes(vs, n).size > 1)).toBe(true);
+    expect(travel(vs)).toBeLessThan(travel(song.map((n) => usual.get(n)!)));
+  });
+
+  it('keeps the usual shape everywhere when switching is too expensive', () => {
+    const vs = positionVoicings(song, parseChord, 1e6);
+    expect(vs.map(ms)).toEqual(song.map((n) => ms(usual.get(n)!)));
+  });
+
+  it('finds the cheapest path (checked against every combination)', () => {
+    const seq = ['Em', 'C', 'D', 'Am', 'C', 'G'];
+    const home = smoothVoicings(seq, parseChord).voicings;
+    const cost = (vs: Voicing[]) =>
+      travel(vs) +
+      vs.reduce((s, v, i) => {
+        const mean = ms(v).reduce((a, b) => a + b, 0) / v.notes.length;
+        return s + 0.15 * Math.abs(mean - 52) + (ms(v).join() === ms(home.get(seq[i])!).join() ? 0 : 5);
+      }, 0);
+    let best = Infinity;
+    const visit = (vs: Voicing[]) => {
+      if (vs.length === seq.length) best = Math.min(best, cost(vs));
+      else for (const v of candidates(ch(seq[vs.length]))) visit([...vs, v]);
+    };
+    visit([]);
+    expect(cost(positionVoicings(seq, parseChord, 5) as Voicing[])).toBeCloseTo(best);
+  });
+
+  it('returns null for entries that are not chords, and handles empty songs', () => {
+    expect(positionVoicings(['C', 'N.C.', 'G'], parseChord).map((v) => v === null)).toEqual([false, true, false]);
+    expect(positionVoicings(['N.C.'], parseChord)).toEqual([null]);
+    expect(positionVoicings([], parseChord)).toEqual([]);
   });
 });
 

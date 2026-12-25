@@ -233,6 +233,60 @@ export function smoothVoicings(sequence: string[], parse: (name: string) => Chor
   return { voicings, transitions: trans };
 }
 
+/**
+ * Cost of playing a chord in another shape than its usual one, per occurrence. A chord therefore keeps
+ * one familiar shape unless switching saves more movement than this (0 = always the least movement).
+ */
+export const SWITCH_COST = 10;
+
+/**
+ * One voicing per position in `sequence` (null where the entry is not a chord), so the same chord may be
+ * played in different inversions in different places. Each chord's usual shape is its song-wide voicing
+ * from `smoothVoicings`. The result is exact: the cheapest path through the candidates, where each step
+ * pays for the move from the previous chord plus `switchCost` when it leaves the usual shape.
+ */
+export function positionVoicings(
+  sequence: string[],
+  parse: (name: string) => Chord | null,
+  switchCost = SWITCH_COST,
+): (Voicing | null)[] {
+  const usual = smoothVoicings(sequence, parse).voicings;
+  const options = new Map([...usual].map(([n, home]) => {
+    const homeKeys = midis(home).join();
+    return [n, candidates(parse(n)!).map((v) => ({
+      v,
+      ms: midis(v),
+      own: centerCost(v) + (midis(v).join() === homeKeys ? 0 : switchCost),
+    }))] as const;
+  }));
+  const steps = sequence.flatMap((n, at) => (options.has(n) ? [{ at, opts: options.get(n)! }] : []));
+  const out: (Voicing | null)[] = sequence.map(() => null);
+  if (!steps.length) return out;
+
+  // total[c] = cheapest way to play everything so far, ending on candidate c; back[k][c] = where it came from.
+  let total = steps[0].opts.map((o) => o.own);
+  const back: number[][] = [[]];
+  for (let k = 1; k < steps.length; k++) {
+    const from = steps[k - 1].opts;
+    const row: number[] = [];
+    total = steps[k].opts.map((o, c) => {
+      let best = Infinity;
+      from.forEach((f, i) => {
+        const cost = total[i] + moveBetween(f.ms, o.ms).cost;
+        if (cost < best) (best = cost), (row[c] = i);
+      });
+      return best + o.own;
+    });
+    back.push(row);
+  }
+  let c = total.indexOf(Math.min(...total));
+  for (let k = steps.length - 1; k >= 0; k--) {
+    out[steps[k].at] = steps[k].opts[c].v;
+    c = back[k][c];
+  }
+  return out;
+}
+
 function coordinateDescent(
   cands: Voicing[][],
   unary: number[][],

@@ -1,14 +1,12 @@
-import { formatChord, keyPrefersFlats, noteName, parseChord, spellingForTranspose, type Chord } from '../music/chord';
+import { formatChord, keyPrefersFlats, noteName, parseChord, spellingForTranspose } from '../music/chord';
 import { renderKeyboard } from '../piano/keyboard';
 import {
   chordDiff,
-  smoothVoicings,
-  standaloneVoicing,
-  type SmoothResult,
+  positionVoicings,
   type Voicing,
 } from '../piano/voicing';
 import { fetchSong, type Song } from '../scraper/ug';
-import { chordSequence, distinctChords, parseSheet, stripIntro } from '../sheet/parser';
+import { distinctChords, parseSheet, stripIntro } from '../sheet/parser';
 import { fitChords, renderSheet } from '../sheet/render';
 import { getFavorite, removeFavorite, saveFavorite } from '../store/favorites';
 import { addRecent } from '../store/recents';
@@ -25,11 +23,17 @@ async function loadSong(url: string): Promise<{ song: Song; favorite: boolean }>
   return { song, favorite: false };
 }
 
-/** Voicings for the chords as displayed, plus the keyboard span shared by all of them. */
-interface VoicingContext extends SmoothResult {
+/** A chord in the sheet with its voicing there, and the chord the hand comes from. */
+interface PlacedChord {
+  /** Null when the name is not a recognised chord. */
+  voicing: Voicing | null;
+  prev: { name: string; voicing: Voicing | null } | null;
+}
+
+/** Every chord element of the sheet as placed in the song, plus the keyboard span shared by all of them. */
+interface VoicingContext {
+  placed: Map<HTMLElement, PlacedChord>;
   span: [number, number];
-  /** Key spelling for note labels: true = flats, false = sharps, null = no key accidentals (C / Am). */
-  flats: boolean | null;
 }
 
 /**
@@ -41,19 +45,27 @@ function respell(v: Voicing, flats: boolean | null): Voicing {
   return { ...v, notes: v.notes.map((n) => ({ ...n, name: noteName(n.midi % 12, flats) })) };
 }
 
-function buildVoicings(sequence: string[], key: string | undefined): VoicingContext {
+/**
+ * Voicings for the rendered chords in reading order. The same chord may be voiced differently in different
+ * places; immediate repeats (C C G) are one position and share a voicing.
+ */
+function buildVoicings(els: HTMLElement[], key: string | undefined): VoicingContext {
   const flats = key ? keyPrefersFlats(key) : null;
-  const r = smoothVoicings(sequence, parseChord);
-  for (const [k, v] of r.voicings) r.voicings.set(k, respell(v, flats));
-  const all = [...r.voicings.values()].flatMap((v) => v.notes.map((n) => n.midi));
-  const span: [number, number] = all.length ? [Math.min(...all), Math.max(...all)] : [60, 71];
-  return { ...r, span, flats };
-}
-
-/** Voicing for a chord as shown in this song: its smooth voicing, else a standalone one. */
-function voicingFor(name: string, c: Chord, ctx: VoicingContext): Voicing | null {
-  const v = ctx.voicings.get(name) ?? standaloneVoicing(c);
-  return v && respell(v, ctx.flats);
+  const runs: { name: string; els: HTMLElement[] }[] = [];
+  for (const el of els) {
+    const name = el.dataset.chord!;
+    const last = runs[runs.length - 1];
+    if (last?.name === name) last.els.push(el);
+    else runs.push({ name, els: [el] });
+  }
+  const voicings = positionVoicings(runs.map((r) => r.name), parseChord).map((v) => v && respell(v, flats));
+  const placed = new Map<HTMLElement, PlacedChord>();
+  runs.forEach((r, i) => {
+    const prev = i > 0 ? { name: runs[i - 1].name, voicing: voicings[i - 1] } : null;
+    for (const el of r.els) placed.set(el, { voicing: voicings[i], prev });
+  });
+  const all = voicings.flatMap((v) => v?.notes.map((n) => n.midi) ?? []);
+  return { placed, span: all.length ? [Math.min(...all), Math.max(...all)] : [60, 71] };
 }
 
 /**
@@ -64,23 +76,18 @@ function voicingFor(name: string, c: Chord, ctx: VoicingContext): Voicing | null
 function openChordTip(
   anchor: HTMLElement,
   name: string,
-  prevName: string | null,
   ctx: VoicingContext,
   onStep: (step: 1 | -1) => void,
   hasPrev: boolean,
   hasNext: boolean,
 ): void {
   const c = parseChord(name);
-  const v = c ? voicingFor(name, c, ctx) : null;
+  const { voicing: v, prev } = ctx.placed.get(anchor) ?? { voicing: null, prev: null };
   const content = h('div', { class: 'chord-tip-body' });
   if (!c || !v) {
     content.append(h('div', { class: 'tip-name' }, name), h('div', { class: 'tip-notes' }, 'Not a recognised chord'));
   } else {
-    const pc = prevName ? parseChord(prevName) : null;
-    const pv = pc && prevName ? voicingFor(prevName, pc, ctx) : null;
-    const diff = chordDiff(pv, v);
-    const all = diff.map((d) => d.midi);
-    const span: [number, number] = [Math.min(ctx.span[0], ...all), Math.max(ctx.span[1], ...all)];
+    const diff = chordDiff(prev?.voicing ?? null, v);
     const marks = new Map(diff.map((d) => [d.midi, `k-${d.change}`]));
     const fingers = new Map(diff.filter((d) => d.finger !== undefined).map((d) => [d.midi, d.finger!]));
     content.append(
@@ -88,13 +95,13 @@ function openChordTip(
         'div',
         { class: 'tip-head' },
         h('span', { class: 'tip-name' }, formatChord(c)),
-        h('span', { class: 'tip-notes' }, pv && prevName ? `from ${prevName}` : v.notes.map((n) => n.name).join(' ')),
+        h('span', { class: 'tip-notes' }, prev?.voicing ? `from ${prev.name}` : v.notes.map((n) => n.name).join(' ')),
       ),
       h(
         'div',
         { class: 'tip-kb-row' },
         h('span', { class: `tip-step${hasPrev ? '' : ' off'}`, 'aria-hidden': 'true' }, '‹'),
-        renderKeyboard(v.notes, { span, labels: true, className: 'tip-kb', marks, fingers }),
+        renderKeyboard(v.notes, { span: ctx.span, labels: true, className: 'tip-kb', marks, fingers }),
         h('span', { class: `tip-step${hasNext ? '' : ' off'}`, 'aria-hidden': 'true' }, '›'),
       ),
     );
@@ -105,16 +112,6 @@ function openChordTip(
     const step = e.clientX < r.left + r.width / 2 ? -1 : 1;
     setTimeout(() => onStep(step));
   });
-}
-
-/** The nearest chord before `el` in the sheet with a different name (the chord the hand comes from). */
-function previousChord(sheet: HTMLElement, el: HTMLElement): string | null {
-  const all = [...sheet.querySelectorAll<HTMLElement>('[data-chord]')];
-  for (let i = all.indexOf(el) - 1; i >= 0; i--) {
-    const n = all[i].dataset.chord;
-    if (n && n !== el.dataset.chord) return n;
-  }
-  return null;
 }
 
 /** How much of the previous screen stays visible after paging down: about two chord + lyric lines. */
@@ -180,7 +177,9 @@ export async function songView(root: HTMLElement, url: string): Promise<void> {
 
   const sheet = h('div', { class: 'sheet-text' });
   const keyRef = song.key || distinctChords(lines)[0];
-  const voicings = buildVoicings(chordSequence(lines), keyRef);
+  sheet.append(renderSheet(lines, { transpose: 0, preferFlats: spellingForTranspose(keyRef, 0) }));
+  const chordEls = [...sheet.querySelectorAll<HTMLElement>('[data-chord]')].filter((el) => el.dataset.chord);
+  const voicings = buildVoicings(chordEls, keyRef);
   sheet.addEventListener('click', (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>('[data-chord]');
     if (el) showTip(el);
@@ -188,16 +187,15 @@ export async function songView(root: HTMLElement, url: string): Promise<void> {
 
   function showTip(el: HTMLElement): void {
     if (!el.dataset.chord) return;
-    const all = [...sheet.querySelectorAll<HTMLElement>('[data-chord]')];
-    const i = all.indexOf(el);
-    openChordTip(el, el.dataset.chord, previousChord(sheet, el), voicings, (step) => {
-      const next = all[i + step];
+    const i = chordEls.indexOf(el);
+    openChordTip(el, el.dataset.chord, voicings, (step) => {
+      const next = chordEls[i + step];
       if (!next) return;
       // Keep the chord (and the tooltip above it) on screen.
       const r = next.getBoundingClientRect();
       if (r.top < 160 || r.bottom > window.innerHeight - 100) next.scrollIntoView({ block: 'center', behavior: 'smooth' });
       showTip(next);
-    }, i > 0, i < all.length - 1);
+    }, i > 0, i < chordEls.length - 1);
   }
 
   // Re-fit chord spacing when the width changes (rotation, split screen) or fonts finish loading.
@@ -211,6 +209,5 @@ export async function songView(root: HTMLElement, url: string): Promise<void> {
 
   clear(body);
   body.append(sheet, pageBar());
-  sheet.append(renderSheet(lines, { transpose: 0, preferFlats: spellingForTranspose(keyRef, 0) }));
   fitChords(sheet);
 }
