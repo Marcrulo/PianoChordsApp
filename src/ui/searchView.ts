@@ -1,9 +1,11 @@
-import { searchSongs, type SearchResult } from '../scraper/ug';
+import { smartSearch, suggest, type SearchResult } from '../scraper/ug';
 import { listRecents, type Recent } from '../store/recents';
 import { clear, h, icon } from './dom';
 import { songHref } from './routes';
 
 const MAX_VERSIONS = 3;
+const MAX_SUGGESTIONS = 8;
+const TYPING_PAUSE_MS = 120;
 
 // Kept across navigations so "back" returns to the same results.
 let lastQuery = '';
@@ -92,19 +94,38 @@ export function searchView(root: HTMLElement): void {
     status.textContent = 'Searching…';
     clear(list);
     try {
-      const results = topVersions(await searchSongs(q));
+      const found = await smartSearch(q);
       if (id !== request) return;
+      const results = topVersions(found.results);
       lastResults = results;
-      status.textContent = '';
+      lastQuery = input.value = found.query;
+      status.textContent = found.query === q ? '' : `Showing results for “${found.query}”`;
       renderResults(list, results);
     } catch (e) {
       if (id === request) status.textContent = `Search failed: ${e instanceof Error ? e.message : e}`;
     }
   };
 
-  // Emptying the search box brings the recent songs back.
+  const showSuggestions = async () => {
+    const id = ++request;
+    status.textContent = '';
+    await new Promise((r) => setTimeout(r, TYPING_PAUSE_MS));
+    if (id !== request) return;
+    const found = await suggest(input.value).catch(() => []); // offline: just no suggestions
+    if (id !== request) return;
+    clear(list);
+    for (const s of found.slice(0, MAX_SUGGESTIONS)) {
+      const pick = () => {
+        input.value = s;
+        void run();
+      };
+      list.append(h('li', {}, h('button', { type: 'button', class: 'suggestion', onclick: pick }, s)));
+    }
+  };
+
+  // Typing shows suggestions; emptying the search box brings the recent songs back.
   input.addEventListener('input', () => {
-    if (input.value) return;
+    if (input.value.trim()) return void showSuggestions();
     lastQuery = '';
     lastResults = null;
     void showStart(false);

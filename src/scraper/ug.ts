@@ -3,6 +3,9 @@
 import { getText, HttpError } from '../net/http';
 
 const SEARCH_URL = 'https://www.ultimate-guitar.com/search.php';
+/** Suggestion lists, one static file per first (up to) five characters: /e/enter.js, /l/let_i.js */
+const SUGGEST_URL = 'https://www.ultimate-guitar.com/static/article/suggestions';
+const SUGGEST_KEY_LENGTH = 5;
 /** Site-side search filter for "Chords" tabs. */
 const TYPE_CHORDS = '300';
 
@@ -32,13 +35,14 @@ function parseHtml(html: string): Document {
 
 const clean = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
 
-/** Parse the mobile search results page, in the site's relevance order. Only plain "CRD" (chords) results are kept. */
+/** Parse the mobile search results page, in the site's relevance order. Only plain chords results are kept; the
+ * site labels them "CRD" or "Chords" depending on the page variant it serves. */
 export function parseSearchHtml(html: string): SearchResult[] {
   const doc = parseHtml(html);
   const results: SearchResult[] = [];
   doc.querySelectorAll('article.ugm-list--link').forEach((el) => {
     const type = clean(el.querySelector('.ugm-list--type')?.textContent);
-    if (type !== 'CRD') return;
+    if (type !== 'CRD' && type !== 'Chords') return;
     const link = el.querySelector<HTMLAnchorElement>('a.js-link-song');
     const href = link?.getAttribute('href');
     if (!link || !href) return;
@@ -123,6 +127,62 @@ export async function searchSongs(query: string): Promise<SearchResult[]> {
     if (attempt >= 1) throw new Error('The site returned an unexpected page (rate limited?). Try again in a moment.');
     await new Promise((r) => setTimeout(r, 800));
   }
+}
+
+/** Lower case, no accents or apostrophes, other punctuation as single spaces (the form suggestions use). */
+export function normalizeQuery(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[\p{M}'’`]/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+const suggestCache = new Map<string, string[]>();
+
+/** Popular searches that start with what was typed, most popular first. */
+export async function suggest(typed: string): Promise<string[]> {
+  const q = normalizeQuery(typed);
+  if (!q) return [];
+  const key = q.slice(0, SUGGEST_KEY_LENGTH).trim().replace(/ /g, '_');
+  let all = suggestCache.get(key);
+  if (!all) {
+    try {
+      const url = `${SUGGEST_URL}/${encodeURIComponent(key[0])}/${encodeURIComponent(key)}.js`;
+      all = (JSON.parse(await getText(url)) as { suggestions?: string[] }).suggestions ?? [];
+    } catch (e) {
+      if (!(e instanceof HttpError && e.status === 404)) throw e;
+      all = []; // no list for these letters
+    }
+    suggestCache.set(key, all);
+  }
+  return all.filter((s) => normalizeQuery(s).startsWith(q));
+}
+
+/** True if every typed word starts a word of the result's title or artist. */
+function matches(r: SearchResult, query: string): boolean {
+  const words = normalizeQuery(`${r.title} ${r.artist}`).split(' ');
+  return normalizeQuery(query)
+    .split(' ')
+    .every((q) => words.some((w) => w.startsWith(q)));
+}
+
+/**
+ * Search that copes with unfinished words. The site only matches whole words ("enter sand" never finds
+ * "Enter Sandman"), so when nothing fits what was typed, the most popular completion is searched instead.
+ * `query` is the text the results are for.
+ */
+export async function smartSearch(typed: string): Promise<{ query: string; results: SearchResult[] }> {
+  const results = await searchSongs(typed);
+  if (results.some((r) => matches(r, typed))) return { query: typed, results };
+  const completions = await suggest(typed).catch(() => []);
+  const best = completions.find((s) => normalizeQuery(s) !== normalizeQuery(typed));
+  if (best) {
+    const completed = await searchSongs(best);
+    if (completed.length) return { query: best, results: completed };
+  }
+  return { query: typed, results };
 }
 
 export async function fetchSong(url: string): Promise<Song> {

@@ -8,6 +8,7 @@ This is the **TypeScript prototype** (Vite + Capacitor). Once it is approved, it
 ## Features
 
 - Search (chords only; the three most-voted versions of a song are listed as separate entries)
+- Search suggestions while typing; an unfinished title (“enter sand”) is completed automatically
 - Recent songs on the start screen
 - Chords above lyrics, wrapping cleanly on narrow screens; the uploader's text before the song is left out
 - The screen stays on while a song is open; a slim bar at the bottom scrolls down almost a full page

@@ -242,6 +242,22 @@ button {
   letter-spacing: 1px;
 }
 
+.suggestion {
+  display: block;
+  width: 100%;
+  padding: 13px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  text-align: left;
+  font-size: 17px;
+  cursor: pointer;
+}
+
+.suggestion:active {
+  background: var(--surface-2);
+}
+
 .empty {
   margin: 32px 24px;
   color: var(--muted);
