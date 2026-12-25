@@ -46,7 +46,11 @@ function handTones(c: Chord): number[] {
 /** All closed-position voicings of the chord with the lowest note inside the hand window. */
 export function candidates(c: Chord): Voicing[] {
   const names = new Map(spelledNotes(c).map((n) => [n.pc, n.name]));
-  const tones = handTones(c).map((i) => ({ pc: (c.root + i) % 12, role: (i === 0 ? 'root' : 'tone') as Role }));
+  // Stack in pitch order within the octave (C D E G for Cadd9, not C E G D), so every rotation is a
+  // closed shape; `inv` keeps the tone's place in chord order (root, 3rd, 5th, 7th...) for naming.
+  const tones = handTones(c)
+    .map((i, inv) => ({ pc: (c.root + i) % 12, role: (i === 0 ? 'root' : 'tone') as Role, inv, step: i % 12 }))
+    .sort((a, b) => a.step - b.step);
   const bassIsTone = c.bass !== undefined && tones.some((t) => t.pc === c.bass);
   const out: Voicing[] = [];
 
@@ -54,7 +58,7 @@ export function candidates(c: Chord): Voicing[] {
     // A slash chord fixes the lowest note: only the inversion with that bass (or the bass added below).
     if (bassIsTone && tones[r].pc !== c.bass) continue;
     const order = [...tones.slice(r), ...tones.slice(0, r)];
-    if (c.bass !== undefined && !bassIsTone) order.unshift({ pc: c.bass, role: 'bass' });
+    if (c.bass !== undefined && !bassIsTone) order.unshift({ pc: c.bass, role: 'bass', inv: 0, step: 0 });
     for (let low = LOW_MIN; low <= LOW_MAX; low++) {
       if (low % 12 !== order[0].pc) continue;
       const notes: VoicedNote[] = [];
@@ -66,7 +70,7 @@ export function candidates(c: Chord): Voicing[] {
         prev = m;
       }
       if (c.bass !== undefined) notes[0].role = 'bass';
-      out.push({ notes, inversion: bassIsTone || c.bass === undefined ? r : 0 });
+      out.push({ notes, inversion: bassIsTone || c.bass === undefined ? tones[r].inv : 0 });
     }
   }
   return out;
@@ -280,18 +284,47 @@ function coordinateDescent(
   return choice;
 }
 
+/** Finger skip that suits a gap between neighbouring notes: step -> next finger, third -> skip one, fourth+ -> skip two. */
+function naturalSkip(gap: number): number {
+  return gap <= 2 ? 1 : gap <= 4 ? 2 : 3;
+}
+
 /**
- * Standard left-hand fingering for a closed voicing, listed from the lowest note up
- * (5 = little finger on the bottom, 1 = thumb on top): 5-3-1 for root position and 1st inversion,
- * 5-2-1 when the bottom interval is a fourth (2nd inversion), 5-3-2-1 for four notes.
+ * How well fingers `skip` apart fit a gap of `gap` semitones (0 = natural). The thumb is flexible:
+ * up to a third from the next finger or the one after, a fourth to a fifth from any of fingers 2-4,
+ * wider only from finger 3 or 4.
+ */
+function pairCost(skip: number, gap: number, toThumb: boolean): number {
+  if (toThumb) {
+    const [lo, hi] = gap <= 4 ? [1, 2] : gap <= 7 ? [1, 3] : [2, 3];
+    return skip < lo ? lo - skip : skip > hi ? skip - hi : 0;
+  }
+  return Math.abs(skip - naturalSkip(gap));
+}
+
+/**
+ * Natural left-hand fingering for a closed voicing, listed from the lowest note up (5 = little finger
+ * on the bottom, 1 = thumb on top). Inner fingers follow the spacing: C E G -> 5-3-1, G C E -> 5-2-1,
+ * D E A -> 5-4-1, C E G Bb -> 5-3-2-1, Bb C E G -> 5-4-2-1. The weak 4th finger is used only when the
+ * spacing asks for it.
  */
 export function fingering(v: Voicing): number[] {
   const ms = midis(v);
   if (ms.length === 1) return [3];
   if (ms.length === 2) return [ms[1] - ms[0] > 5 ? 5 : 3, 1];
-  if (ms.length === 3) return ms[1] - ms[0] >= 5 ? [5, 2, 1] : [5, 3, 1];
-  if (ms.length === 4) return [5, 3, 2, 1];
-  return [5, 4, 3, 2, 1];
+  if (ms.length > 4) return [5, 4, 3, 2, 1];
+  const gaps = ms.slice(1).map((m, i) => m - ms[i]);
+  let best: number[] = [];
+  let bestCost = Infinity;
+  // Inner fingers: a strictly decreasing choice from 4..2 (one for triads, two for four notes).
+  const inner = ms.length === 3 ? [[4], [3], [2]] : [[4, 3], [4, 2], [3, 2]];
+  for (const mid of inner) {
+    const f = [5, ...mid, 1];
+    let cost = mid.includes(4) ? 0.1 : 0;
+    for (let i = 0; i < gaps.length; i++) cost += pairCost(f[i] - f[i + 1], gaps[i], f[i + 1] === 1);
+    if (cost < bestCost) (bestCost = cost), (best = f);
+  }
+  return best;
 }
 
 export const INVERSION_NAMES = ['Root position', '1st inversion', '2nd inversion', '3rd inversion'];

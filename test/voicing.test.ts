@@ -103,6 +103,30 @@ describe('fingering', () => {
     expect(fingering(cs.find((v) => v.inversion === 2)!)).toEqual([5, 2, 1]);
     expect(fingering(standaloneVoicing(ch('C7'))!)).toEqual([5, 3, 2, 1]);
   });
+
+  const at = (...ms: number[]): Voicing => ({ notes: ms.map((midi) => ({ midi, name: '', role: 'tone' })), inversion: 0 });
+
+  it('follows the spacing of sus chords', () => {
+    expect(fingering(at(50, 52, 57))).toEqual([5, 4, 1]); // D E A (Asus4, inverted)
+    expect(fingering(at(45, 47, 52))).toEqual([5, 4, 1]); // A B E (Asus2)
+    expect(fingering(at(52, 57, 59))).toEqual([5, 2, 1]); // E A B (Esus4)
+    expect(fingering(at(50, 55, 60))).toEqual([5, 2, 1]); // D G C (Gsus4, inverted)
+  });
+
+  it('keeps standard triad and seventh fingerings', () => {
+    expect(fingering(at(48, 52, 55))).toEqual([5, 3, 1]); // C E G
+    expect(fingering(at(52, 55, 60))).toEqual([5, 3, 1]); // E G C
+    expect(fingering(at(55, 60, 64))).toEqual([5, 2, 1]); // G C E
+    expect(fingering(at(48, 52, 55, 58))).toEqual([5, 3, 2, 1]); // C E G Bb
+    expect(fingering(at(52, 55, 58, 60))).toEqual([5, 3, 2, 1]); // E G Bb C
+    expect(fingering(at(55, 58, 60, 64))).toEqual([5, 3, 2, 1]); // G Bb C E
+    expect(fingering(at(48, 52, 55, 59))).toEqual([5, 3, 2, 1]); // C E G B
+  });
+
+  it('uses the 4th finger when the bottom notes are a step apart', () => {
+    expect(fingering(at(46, 48, 52, 55))).toEqual([5, 4, 2, 1]); // Bb C E G
+    expect(fingering(at(47, 48, 52, 55))).toEqual([5, 4, 2, 1]); // B C E G
+  });
 });
 
 describe('chordSequence', () => {
