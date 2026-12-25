@@ -105,3 +105,13 @@ export function distinctChords(lines: SheetLine[]): string[] {
   }
   return [...seen];
 }
+
+/** Every chord in reading order, with immediate repeats collapsed (C C G -> C G). */
+export function chordSequence(lines: SheetLine[]): string[] {
+  const out: string[] = [];
+  for (const l of lines) {
+    if (l.kind !== 'pair' && l.kind !== 'chords') continue;
+    for (const t of l.tokens) if (t.chord && out[out.length - 1] !== t.text) out.push(t.text);
+  }
+  return out;
+}

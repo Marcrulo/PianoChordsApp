@@ -10,10 +10,12 @@ This is the **TypeScript prototype** (Vite + Capacitor). Once it is approved, it
 - Search (chords only; versions of a song are grouped and ranked by votes)
 - Chords above lyrics, wrapping cleanly on narrow screens
 - Transpose −/+ with key-aware sharp/flat spelling, plus text size controls
-- Piano keyboard for every chord (strip at the bottom; tap a chord for a large, labelled keyboard)
+- **Smooth voicings**: every chord is shown in the inversion that makes the song's chord changes easiest
+  for the left hand (shared notes stay under the same finger, the others move as little as possible).
+  See [Smooth voicings](#smooth-voicings).
+- Piano keyboard for every chord (strip at the bottom; tap a chord for a large, labelled keyboard, its
+  fingering, and what the hand does for each chord that follows it in the song)
 - Favorites stored on the device with the full sheet, so they open offline
-- **Experimental** (song screen → `⋯`): AI chord detection from the song's YouTube audio, all on the phone.
-  See [Experimental chord detection](#experimental-chord-detection).
 
 ## Project layout
 
@@ -23,14 +25,13 @@ src/
   net/http.ts            native HTTP on device (CapacitorHttp), Vite proxy in the browser
   music/chord.ts         chord parsing, notes, transposition, spelling
   sheet/parser.ts        [ch]/[tab]/[Section] markup -> lines
-  sheet/render.ts        lines -> DOM (chord segments over lyrics, AI lane)
-  piano/keyboard.ts      SVG keyboard + voicing
+  sheet/render.ts        lines -> DOM (chord segments over lyrics)
+  piano/voicing.ts       inversion candidates, finger-move cost, song-wide voicing optimisation
+  piano/keyboard.ts      SVG keyboard (cropped to the keys in use)
   store/                 Preferences/localStorage, favorites
-  ui/                    views (search, song, favorites, experimental panel)
-  experimental/          LRCLIB, YouTube bridge, essentia.js worker, alignment, comparison
+  ui/                    views (search, song, favorites)
 android/                 Capacitor Android project
-  app/src/main/java/com/pianochords/app/ytaudio/   native YouTube audio plugin (NewPipeExtractor)
-test/                    Vitest suites + saved HTML/JSON fixtures
+test/                    Vitest suites + saved HTML fixtures
 ```
 
 ## Setup (Ubuntu)
@@ -64,7 +65,7 @@ Wireless alternative: Developer options → Wireless debugging → Pair with cod
 
 ```bash
 npm install
-npm test            # unit tests (parser, chords, scraper, alignment, rendering)
+npm test            # unit tests (parser, chords, scraper, voicings, rendering)
 npm run dev         # browser dev server; scraping goes through Vite's proxy (vite.config.ts)
 npm run android     # build, sync and install/run on the connected phone
 npm run apk         # just build android/app/build/outputs/apk/debug/app-debug.apk
@@ -84,32 +85,21 @@ $ANDROID_HOME/emulator/emulator -avd s25_test &   # add -no-window to run it hea
 npm run android                                   # or: adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The whole flow was checked on it: search, song, favorite, offline reopen in airplane mode, and YouTube chord detection.
-For "Let It Be", the app found the 3:51 recording, aligned 27/27 lyric lines, and measured 97% chord-set similarity
-and 66% line agreement. Detection takes about 35 s end to end on the emulator (download + decode + analysis).
-It should be faster on the S25.
+The whole flow was checked on it: search, song, favorite, and offline reopen in airplane mode.
 
-## Experimental chord detection
+## Smooth voicings
 
-Song screen → `⋯` → **Detect chords**. Everything runs on the phone:
+`src/piano/voicing.ts` picks **one left-hand voicing per chord** for the whole song:
 
-1. **Synced lyrics** from [LRCLIB](https://lrclib.net) (line timestamps and the track length).
-2. **YouTube**: the native `YtAudio` plugin (NewPipeExtractor) searches YouTube Music "songs", then videos, and picks
-   the result whose length is within ±3 s of the synced lyrics (same recording). It downloads only the audio stream.
-3. **Detection** in a Web Worker with essentia.js (HPCP chroma + `ChordsDetection`, 1 s window, major/minor triads),
-   smoothed into timed segments. About 2 s for a 5-minute song on a laptop.
-4. **Alignment**: sheet lyric lines are matched to the LRC lines (order-preserving DP on word overlap). Chords sounding
-   during a line are spread across it and snapped to word starts. The position within a line is approximate.
-5. **Comparison**: sheet chords reduced to major/minor. The best transposition (−5..+6) by chord-histogram
-   similarity, plus per-line agreement. AI chords are shown in the sheet's key: green underline = agrees,
-   red dotted = disagrees, `?` = suggestion on a line with no chords. "Transpose to match" applies the offset.
+1. **Candidates**: every closed-position inversion of the chord with its lowest note between A2 and A3 (the left hand's register below middle C).
+   Chords with more than four notes are thinned (the fifth goes first). A slash chord keeps its bass as the
+   lowest note (`C/E` = E G C; `Am/G` = G under an A minor shape).
+2. **Cost of a chord change**: fingers are matched in order (they cannot cross). A note under the same key
+   costs nothing; each finger that moves costs 10 plus the semitones it travels; added or lifted notes cost 14.
+3. **Song-wide choice**: the cost of every chord change in the sheet, weighted by how often it happens, plus a
+   small pull towards the middle of the range. The best combination is found exactly for normal songs
+   (branch and bound) and by coordinate descent when a song has very many distinct chords.
 
-Results are cached per song. In the desktop browser this feature is disabled (no YouTube plugin).
-
-Measured on local recordings: Piano Man had 95% chord-set similarity, correct key, 58% line agreement.
-The Wonder of You had a key offset of −2 detected, 89% similarity, 68% line agreement.
-
-### Licensing caveat
-
-essentia.js is **AGPL-3.0**, NewPipeExtractor is **GPL-3.0**, and downloading YouTube audio is against
-YouTube's Terms of Service. Fine for this internal prototype; replace or clear these before any public release.
+Result for C G Am F: C E G → B D G → C E A → C F A. For A ↔ E: C# E A ↔ B E G#, with the shared E held.
+Voicings are recomputed after transposing. Tap a chord to see its left-hand fingering (5 = little finger, lowest note first) and, for each chord that follows it,
+how many fingers move and which notes are kept (outlined on the small keyboard).

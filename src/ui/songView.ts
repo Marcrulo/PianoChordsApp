@@ -1,32 +1,25 @@
-import { formatChord, parseChord, reduceChord, spelledNotes, spellingForTranspose, transposeName } from '../music/chord';
+import { formatChord, keyPrefersFlats, noteName, parseChord, spellingForTranspose, type Chord } from '../music/chord';
 import { renderKeyboard } from '../piano/keyboard';
+import {
+  chordDiff,
+  fingering,
+  INVERSION_NAMES,
+  moveBetween,
+  smoothVoicings,
+  standaloneVoicing,
+  type SmoothResult,
+  type Voicing,
+} from '../piano/voicing';
 import { fetchSong, type Song } from '../scraper/ug';
-import { distinctChords, parseSheet, type SheetLine } from '../sheet/parser';
-import { renderSheet, type AiChord, type AiMode } from '../sheet/render';
-import { getFavorite, removeFavorite, saveFavorite, updateFavoriteTranspose } from '../store/favorites';
-import { getJsonValue, setJsonValue } from '../store/kv';
-import { cachedDetection, enrich, type DetectionView } from '../experimental/pipeline';
-import { clear, h, icon, iconButton, openSheet, toast } from './dom';
-import { openExperimentalPanel } from './experimentalPanel';
+import { chordSequence, distinctChords, parseSheet } from '../sheet/parser';
+import { fitChords, renderSheet } from '../sheet/render';
+import { getFavorite, removeFavorite, saveFavorite } from '../store/favorites';
+import { clear, h, icon, iconButton, openPopover, openSheet, toast } from './dom';
 
 const memCache = new Map<string, Song>();
-const FONT_KEY = 'settings.fontSize';
-const MIN_FONT = 12;
-const MAX_FONT = 28;
-
-export interface SongState {
-  song: Song;
-  lines: SheetLine[];
-  transpose: number;
-  fontSize: number;
-  favorite: boolean;
-  detection: DetectionView | null;
-  aiMode: AiMode;
-}
-
-async function loadSong(url: string): Promise<{ song: Song; favTranspose?: number; favorite: boolean }> {
+async function loadSong(url: string): Promise<{ song: Song; favorite: boolean }> {
   const fav = await getFavorite(url);
-  if (fav) return { song: fav, favTranspose: fav.transpose, favorite: true };
+  if (fav) return { song: fav, favorite: true };
   const cached = memCache.get(url);
   if (cached) return { song: cached, favorite: false };
   const song = await fetchSong(url);
@@ -34,62 +27,169 @@ async function loadSong(url: string): Promise<{ song: Song; favTranspose?: numbe
   return { song, favorite: false };
 }
 
-const signed = (n: number) => (n > 0 ? `+${n}` : `${n}`);
-
-/** AI chords re-expressed in the sheet's key, flagged when they agree with the sheet line. */
-function aiForDisplay(st: SongState): Map<number, AiChord[]> | undefined {
-  const d = st.detection;
-  if (!d) return undefined;
-  const shift = -d.comparison.bestShift;
-  const out = new Map<number, AiChord[]>();
-  d.alignment.chords.forEach((chords, index) => {
-    const line = st.lines[index];
-    const sheetBins = new Set<number>();
-    if (line?.kind === 'pair') {
-      for (const t of line.tokens) {
-        const c = t.chord ? parseChord(t.text) : null;
-        if (c) {
-          const r = reduceChord(c);
-          sheetBins.add(r.root + (r.minor ? 12 : 0));
-        }
-      }
-    }
-    out.set(
-      index,
-      chords.map((a) => {
-        const name = transposeName(a.name, shift);
-        const c = parseChord(name);
-        const r = c ? reduceChord(c) : null;
-        return { ...a, name, match: sheetBins.size ? !!r && sheetBins.has(r.root + (r.minor ? 12 : 0)) : undefined };
-      }),
-    );
-  });
-  return out;
+/** Voicings for the chords as displayed, plus the keyboard span shared by all of them. */
+interface VoicingContext extends SmoothResult {
+  span: [number, number];
+  /** Key spelling for note labels: true = flats, false = sharps, null = no key accidentals (C / Am). */
+  flats: boolean | null;
 }
 
-function openChordSheet(name: string): void {
+/**
+ * Note names follow the song's key (Bb major -> Eb, Ab; E major -> D#, G#). In C / Am, where the key
+ * has no accidentals of its own, each chord keeps its own spelling (E7 -> G#, Fm -> Ab).
+ */
+function respell(v: Voicing, flats: boolean | null): Voicing {
+  if (flats === null) return v;
+  return { ...v, notes: v.notes.map((n) => ({ ...n, name: noteName(n.midi % 12, flats) })) };
+}
+
+function buildVoicings(sequence: string[], key: string | undefined): VoicingContext {
+  const flats = key ? keyPrefersFlats(key) : null;
+  const r = smoothVoicings(sequence, parseChord);
+  for (const [k, v] of r.voicings) r.voicings.set(k, respell(v, flats));
+  const all = [...r.voicings.values()].flatMap((v) => v.notes.map((n) => n.midi));
+  const span: [number, number] = all.length ? [Math.min(...all), Math.max(...all)] : [60, 71];
+  return { ...r, span, flats };
+}
+
+/** Voicing for a chord as shown in this song: its smooth voicing, else a standalone one. */
+function voicingFor(name: string, c: Chord, ctx: VoicingContext): Voicing | null {
+  const v = ctx.voicings.get(name) ?? standaloneVoicing(c);
+  return v && respell(v, ctx.flats);
+}
+
+const midis = (v: Voicing) => v.notes.map((n) => n.midi);
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+function openChordSheet(name: string, ctx: VoicingContext): void {
   const c = parseChord(name);
   const content = h('div', { class: 'chord-detail' });
-  if (!c) {
+  const v = c ? voicingFor(name, c, ctx) : null;
+  if (!c || !v) {
     content.append(h('h2', {}, name), h('p', {}, 'Not a recognised chord.'));
-  } else {
-    content.append(
-      h('h2', {}, formatChord(c)),
-      h('p', { class: 'notes' }, spelledNotes(c).map((n) => n.name).join(' · ')),
-      renderKeyboard(c, { octaves: 2, labels: true, className: 'big' }),
-      h(
-        'p',
-        { class: 'legend' },
-        h('span', { class: 'dot root' }),
-        ' root  ',
-        h('span', { class: 'dot tone' }),
-        ' chord tone',
-        c.bass !== undefined ? h('span', {}, '  ', h('span', { class: 'dot bass' }), ' bass') : null,
-      ),
-    );
-    if (!c.understood) content.append(h('p', { class: 'hint' }, `“${c.suffix}” isn’t fully recognised; showing the basic triad.`));
+    openSheet(content, 'chord-sheet');
+    return;
+  }
+  const span: [number, number] = [Math.min(ctx.span[0], v.notes[0].midi), Math.max(ctx.span[1], v.notes[v.notes.length - 1].midi)];
+  content.append(
+    h('h2', {}, formatChord(c)),
+    h('p', { class: 'notes' }, v.notes.map((n) => `${n.name}${Math.floor(n.midi / 12) - 1}`).join(' · ')),
+    h(
+      'p',
+      { class: 'voicing-info' },
+      c.bass !== undefined ? `${v.notes[0].name} in the bass` : INVERSION_NAMES[v.inversion] ?? '',
+      ` · left hand ${fingering(v).join('-')}`,
+    ),
+    renderKeyboard(v.notes, { span, labels: true, className: 'big' }),
+    h(
+      'p',
+      { class: 'legend' },
+      h('span', { class: 'dot root' }),
+      ' root  ',
+      h('span', { class: 'dot tone' }),
+      ' chord tone',
+      c.bass !== undefined ? h('span', {}, '  ', h('span', { class: 'dot bass' }), ' bass') : null,
+    ),
+  );
+  if (!c.understood) content.append(h('p', { class: 'hint' }, `“${c.suffix}” isn’t fully recognised; showing the basic triad.`));
+
+  // Where this chord goes next in the song, and what the hand has to do.
+  const next = [...(ctx.transitions.get(name) ?? new Map<string, number>())].sort((a, b) => b[1] - a[1]).slice(0, 4);
+  if (next.length) {
+    const list = h('ul', { class: 'moves' });
+    for (const [to, count] of next) {
+      const tv = ctx.voicings.get(to);
+      if (!tv) continue;
+      const mv = moveBetween(midis(v), midis(tv));
+      const keep = tv.notes.filter((n) => mv.held.includes(n.midi)).map((n) => n.name);
+      list.append(
+        h(
+          'li',
+          {},
+          h(
+            'div',
+            { class: 'move-text' },
+            h('span', { class: 'move-to' }, `→ ${to}`),
+            h('span', { class: 'move-count' }, ` ×${count}`),
+            h(
+              'div',
+              { class: 'move-sub' },
+              mv.moved === 0 ? 'no fingers move' : `move ${plural(mv.moved, 'finger')}`,
+              keep.length ? ` · keep ${keep.join(' ')}` : '',
+            ),
+          ),
+          renderKeyboard(tv.notes, { span, className: 'mini', held: mv.held }),
+        ),
+      );
+    }
+    content.append(h('h3', { class: 'moves-title' }, 'Next in this song'), list);
   }
   openSheet(content, 'chord-sheet');
+}
+
+/**
+ * Small popover above (or below) the tapped chord: name + keyboard coloured like a diff against the
+ * chord played before it (green press, grey stay, yellow same key / new finger, red lift).
+ * Tap it for the full details.
+ */
+function openChordTip(
+  anchor: HTMLElement,
+  name: string,
+  prevName: string | null,
+  ctx: VoicingContext,
+  onStep: (step: 1 | -1) => void,
+  hasPrev: boolean,
+  hasNext: boolean,
+): void {
+  const c = parseChord(name);
+  const v = c ? voicingFor(name, c, ctx) : null;
+  const content = h('div', { class: 'chord-tip-body' });
+  if (!c || !v) {
+    content.append(h('div', { class: 'tip-name' }, name), h('div', { class: 'tip-notes' }, 'Not a recognised chord'));
+  } else {
+    const pc = prevName ? parseChord(prevName) : null;
+    const pv = pc && prevName ? voicingFor(prevName, pc, ctx) : null;
+    const diff = chordDiff(pv, v);
+    const all = diff.map((d) => d.midi);
+    const span: [number, number] = [Math.min(ctx.span[0], ...all), Math.max(ctx.span[1], ...all)];
+    const marks = new Map(diff.map((d) => [d.midi, `k-${d.change}`]));
+    const fingers = new Map(diff.filter((d) => d.finger !== undefined).map((d) => [d.midi, d.finger!]));
+    content.append(
+      h(
+        'div',
+        { class: 'tip-head' },
+        h('span', { class: 'tip-name' }, formatChord(c)),
+        h('span', { class: 'tip-notes' }, pv && prevName ? `from ${prevName}` : v.notes.map((n) => n.name).join(' ')),
+      ),
+      h(
+        'div',
+        { class: 'tip-kb-row' },
+        h('span', { class: `tip-step${hasPrev ? '' : ' off'}`, 'aria-hidden': 'true' }, '‹'),
+        renderKeyboard(v.notes, { span, labels: true, className: 'tip-kb', marks, fingers }),
+        h('span', { class: `tip-step${hasNext ? '' : ' off'}`, 'aria-hidden': 'true' }, '›'),
+      ),
+    );
+  }
+  const close = openPopover(anchor, content, 'chord-tip');
+  // Tap the left third for the previous chord, the right third for the next, the middle for details.
+  content.addEventListener('click', (e) => {
+    const r = content.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width;
+    if (x < 1 / 3) return void setTimeout(() => onStep(-1));
+    if (x > 2 / 3) return void setTimeout(() => onStep(1));
+    close();
+    openChordSheet(name, ctx);
+  });
+}
+
+/** The nearest chord before `el` in the sheet with a different name (the chord the hand comes from). */
+function previousChord(sheet: HTMLElement, el: HTMLElement): string | null {
+  const all = [...sheet.querySelectorAll<HTMLElement>('[data-chord]')];
+  for (let i = all.indexOf(el) - 1; i >= 0; i--) {
+    const n = all[i].dataset.chord;
+    if (n && n !== el.dataset.chord) return n;
+  }
+  return null;
 }
 
 export async function songView(root: HTMLElement, url: string): Promise<void> {
@@ -112,123 +212,56 @@ export async function songView(root: HTMLElement, url: string): Promise<void> {
     return;
   }
 
-  const lines = parseSheet(loaded.song.content);
-  const cached = await cachedDetection(loaded.song.url);
-  const st: SongState = {
-    song: loaded.song,
-    lines,
-    transpose: loaded.favTranspose ?? 0,
-    fontSize: await getJsonValue(FONT_KEY, 17),
-    favorite: loaded.favorite,
-    detection: cached ? enrich(cached, lines) : null,
-    aiMode: cached ? 'compare' : 'hidden',
-  };
+  const song = loaded.song;
+  const lines = parseSheet(song.content);
+  let favorite = loaded.favorite;
 
-  // Title + actions.
+  // Title + favorite.
   clear(titleBox);
-  titleBox.append(h('div', { class: 'title' }, st.song.title), h('div', { class: 'sub' }, st.song.artist));
+  titleBox.append(h('div', { class: 'title' }, song.title), h('div', { class: 'sub' }, song.artist));
   const favBtn = iconButton(icon.star, 'Save to favorites', async () => {
-    st.favorite = !st.favorite;
-    if (st.favorite) await saveFavorite(st.song, st.transpose);
-    else await removeFavorite(st.song.url);
-    favBtn.classList.toggle('active', st.favorite);
-    toast(st.favorite ? 'Saved for offline use' : 'Removed from favorites');
+    favorite = !favorite;
+    if (favorite) await saveFavorite(song, 0);
+    else await removeFavorite(song.url);
+    favBtn.classList.toggle('active', favorite);
+    toast(favorite ? 'Saved for offline use' : 'Removed from favorites');
   });
-  favBtn.classList.toggle('active', st.favorite);
-  const moreBtn = iconButton(icon.more, 'More', () =>
-    openExperimentalPanel(st, {
-      onChange: () => renderAll(),
-      onApplyShift: (n) => setTranspose(n),
-    }),
-  );
-  bar.append(favBtn, moreBtn);
+  favBtn.classList.toggle('active', favorite);
+  bar.append(favBtn);
 
-  // Toolbar.
-  const tVal = h('span', { class: 'tval' });
-  const keyLbl = h('span', { class: 'key' });
-  const setTranspose = (n: number) => {
-    st.transpose = ((((n + 6) % 12) + 12) % 12) - 6; // keep in -6..+5
-    if (st.favorite) void updateFavoriteTranspose(st.song.url, st.transpose);
-    renderAll();
-  };
-  const setFont = (n: number) => {
-    st.fontSize = Math.min(MAX_FONT, Math.max(MIN_FONT, n));
-    void setJsonValue(FONT_KEY, st.fontSize);
-    sheet.style.fontSize = `${st.fontSize}px`;
-  };
-  const toolbar = h(
-    'div',
-    { class: 'toolbar' },
-    h(
-      'div',
-      { class: 'group', role: 'group', 'aria-label': 'Transpose' },
-      h('button', { class: 'tb', 'aria-label': 'Transpose down', onclick: (() => setTranspose(st.transpose - 1)) as EventListener }, '−'),
-      h('button', { class: 'tb tval-btn', 'aria-label': 'Reset transpose', onclick: (() => setTranspose(0)) as EventListener }, tVal),
-      h('button', { class: 'tb', 'aria-label': 'Transpose up', onclick: (() => setTranspose(st.transpose + 1)) as EventListener }, '+'),
-    ),
-    keyLbl,
-    h(
-      'div',
-      { class: 'group', role: 'group', 'aria-label': 'Text size' },
-      h('button', { class: 'tb small', 'aria-label': 'Smaller text', onclick: (() => setFont(st.fontSize - 1)) as EventListener }, 'A'),
-      h('button', { class: 'tb', 'aria-label': 'Larger text', onclick: (() => setFont(st.fontSize + 1)) as EventListener }, 'A'),
-    ),
-  );
-
-  const aiBanner = h('div', { class: 'ai-banner' });
   const sheet = h('div', { class: 'sheet-text' });
-  sheet.style.fontSize = `${st.fontSize}px`;
-  const strip = h('div', { class: 'chord-strip', role: 'list', 'aria-label': 'Chords in this song' });
-
-  const onChordTap = (e: Event) => {
+  const keyRef = song.key || distinctChords(lines)[0];
+  const voicings = buildVoicings(chordSequence(lines), keyRef);
+  sheet.addEventListener('click', (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>('[data-chord]');
-    if (el?.dataset.chord) openChordSheet(el.dataset.chord);
-  };
-  sheet.addEventListener('click', onChordTap);
-  strip.addEventListener('click', onChordTap);
+    if (el) showTip(el);
+  });
 
-  clear(body);
-  body.append(toolbar, aiBanner, sheet);
-  root.append(strip);
-
-  const keyRef = st.song.key || distinctChords(st.lines)[0];
-
-  function renderAll(): void {
-    const preferFlats = spellingForTranspose(keyRef, st.transpose);
-    tVal.textContent = st.transpose === 0 ? '0' : signed(st.transpose);
-    keyLbl.textContent = st.song.key ? `Key ${transposeName(st.song.key, st.transpose, preferFlats)}` : '';
-
-    clear(aiBanner);
-    if (st.detection && st.aiMode !== 'hidden') {
-      const c = st.detection.comparison;
-      aiBanner.append(
-        h('span', { class: 'ai-tag' }, 'AI'),
-        ` ${c.lineAgreement !== null ? Math.round(c.lineAgreement * 100) + '% agree' : 'no aligned lines'}`,
-        c.bestShift ? ` · audio is ${signed(c.bestShift)} st` : '',
-        ' · placement approximate',
-      );
-    }
-    aiBanner.hidden = !aiBanner.firstChild;
-
-    clear(sheet);
-    sheet.append(renderSheet(st.lines, { transpose: st.transpose, preferFlats, ai: aiForDisplay(st), aiMode: st.aiMode }));
-
-    clear(strip);
-    for (const name of distinctChords(st.lines)) {
-      const shown = transposeName(name, st.transpose, preferFlats);
-      const c = parseChord(shown);
-      if (!c) continue;
-      strip.append(
-        h(
-          'button',
-          { class: 'strip-chord', 'data-chord': shown, role: 'listitem', 'aria-label': `Chord ${shown}` },
-          h('span', { class: 'strip-name' }, shown),
-          renderKeyboard(c, { octaves: 2, className: 'mini' }),
-        ),
-      );
-    }
-    strip.hidden = !strip.firstChild;
+  function showTip(el: HTMLElement): void {
+    if (!el.dataset.chord) return;
+    const all = [...sheet.querySelectorAll<HTMLElement>('[data-chord]')];
+    const i = all.indexOf(el);
+    openChordTip(el, el.dataset.chord, previousChord(sheet, el), voicings, (step) => {
+      const next = all[i + step];
+      if (!next) return;
+      // Keep the chord (and the tooltip above it) on screen.
+      const r = next.getBoundingClientRect();
+      if (r.top < 160 || r.bottom > window.innerHeight - 40) next.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      showTip(next);
+    }, i > 0, i < all.length - 1);
   }
 
-  renderAll();
+  // Re-fit chord spacing when the width changes (rotation, split screen) or fonts finish loading.
+  let fittedWidth = 0;
+  new ResizeObserver(() => {
+    if (!sheet.isConnected || sheet.clientWidth === fittedWidth) return;
+    fittedWidth = sheet.clientWidth;
+    fitChords(sheet);
+  }).observe(sheet);
+  void document.fonts?.ready.then(() => sheet.isConnected && fitChords(sheet));
+
+  clear(body);
+  body.append(sheet);
+  sheet.append(renderSheet(lines, { transpose: 0, preferFlats: spellingForTranspose(keyRef, 0) }));
+  fitChords(sheet);
 }

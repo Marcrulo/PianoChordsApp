@@ -3,23 +3,10 @@
 import { transposeName } from '../music/chord';
 import type { SheetLine, Token } from './parser';
 
-/** A model-suggested chord at a lyric column. */
-export interface AiChord {
-  name: string;
-  col: number;
-  /** Set when compared: does the sheet line contain this chord (major/minor level)? */
-  match?: boolean;
-}
-
-export type AiMode = 'hidden' | 'compare' | 'ai';
-
 export interface RenderOptions {
   transpose: number;
   /** Target-key spelling for transposed chords (undefined = keep each chord's accidental). */
   preferFlats?: boolean | null;
-  /** AI chords keyed by sheet line index. */
-  ai?: Map<number, AiChord[]>;
-  aiMode?: AiMode;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -29,55 +16,29 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: s
   return e;
 }
 
-function chordSpan(name: string, o: RenderOptions, cls = 'chord'): HTMLSpanElement {
+function chordSpan(name: string, o: RenderOptions): HTMLSpanElement {
   const shown = transposeName(name, o.transpose, o.preferFlats);
-  const s = h('span', cls, shown);
+  const s = h('span', 'chord', shown);
   s.dataset.chord = shown;
   return s;
 }
 
-interface Mark {
-  col: number;
-  ug?: Token;
-  ai?: AiChord;
-}
-
 /** Chords-over-lyric block built from word segments. */
-function renderPair(lyric: string, tokens: Token[], ai: AiChord[] | undefined, o: RenderOptions): HTMLElement {
-  const mode = o.aiMode ?? 'hidden';
-  const showUg = mode !== 'ai';
-  const showAi = mode !== 'hidden' && !!ai?.length;
+function renderPair(lyric: string, tokens: Token[], o: RenderOptions): HTMLElement {
   const block = h('div', 'pair');
-  if (showAi) block.classList.add('has-ai');
-  if (!showUg || !tokens.length) block.classList.add('no-ug');
-
-  const marks = new Map<number, Mark>();
+  const marks = new Map<number, Token>();
   const L = lyric.length;
-  const at = (col: number): Mark => {
-    let m = marks.get(col);
-    if (!m) marks.set(col, (m = { col }));
-    return m;
-  };
-  if (showUg) for (const t of tokens) at(Math.min(t.col, L)).ug ??= t;
-  if (showAi) for (const a of ai!) at(Math.min(a.col, L)).ai ??= a;
+  for (const t of tokens) {
+    const col = Math.min(t.col, L);
+    if (!marks.has(col)) marks.set(col, t);
+  }
   const cuts = [...marks.keys()].sort((a, b) => a - b);
 
-  const seg = (text: string, m: Mark | undefined): HTMLElement => {
+  const seg = (text: string, t: Token | undefined): HTMLElement => {
     const s = h('span', 'seg');
-    if (showAi) {
-      const aiRow = h('span', 'c ai-row');
-      if (m?.ai) {
-        const state = m.ai.match === true ? ' match' : m.ai.match === false ? ' miss' : '';
-        aiRow.appendChild(chordSpan(m.ai.name, o, 'chord ai' + state));
-      }
-      s.appendChild(aiRow);
-    }
-    if (showUg && tokens.length) {
-      const ugRow = h('span', 'c');
-      if (m?.ug) ugRow.appendChild(m.ug.chord ? chordSpan(m.ug.text, o) : h('span', 'annot', m.ug.text));
-      s.appendChild(ugRow);
-    }
-    s.appendChild(h('span', 'l', text));
+    const row = h('span', 'c');
+    if (t) row.appendChild(t.chord ? chordSpan(t.text, o) : h('span', 'annot', t.text));
+    s.append(row, h('span', 'l', text));
     return s;
   };
 
@@ -117,8 +78,7 @@ function renderChordRow(tokens: Token[], o: RenderOptions): HTMLElement {
   return row;
 }
 
-export function renderLine(line: SheetLine, index: number, o: RenderOptions): HTMLElement {
-  const ai = o.ai?.get(index);
+export function renderLine(line: SheetLine, o: RenderOptions): HTMLElement {
   switch (line.kind) {
     case 'section':
       return h('div', 'section', line.name);
@@ -127,19 +87,43 @@ export function renderLine(line: SheetLine, index: number, o: RenderOptions): HT
     case 'chords':
       return renderChordRow(line.tokens, o);
     case 'pair':
-      return renderPair(line.lyric, line.tokens, ai, o);
+      return renderPair(line.lyric, line.tokens, o);
     case 'lyric':
-      if (ai?.length && (o.aiMode ?? 'hidden') !== 'hidden') {
-        const p = renderPair(line.text, [], ai, o);
-        p.classList.add('suggested');
-        return p;
-      }
       return h('div', 'lyric', line.text);
+  }
+}
+
+/** Minimum space between two chord names on the same row, in em. */
+const CHORD_GAP_EM = 0.6;
+
+/**
+ * Chord names are absolutely positioned over their syllable, so lyrics keep their natural spacing.
+ * Where a name would run into the next chord on the same visual row, the syllable under it is widened
+ * just enough to make room. Call after the sheet is in the document, and again when width or font size change.
+ */
+export function fitChords(root: HTMLElement): void {
+  const blocks = root.querySelectorAll<HTMLElement>('.pair');
+  for (const b of blocks) for (const s of b.querySelectorAll<HTMLElement>('.seg')) s.style.paddingRight = '';
+  for (const block of blocks) {
+    const marks = [...block.querySelectorAll<HTMLElement>('.seg > .c > .chord, .seg > .c > .annot')];
+    if (marks.length < 2) continue;
+    const gap = CHORD_GAP_EM * parseFloat(getComputedStyle(block).fontSize || '16');
+    for (let i = 0; i < marks.length - 1; i++) {
+      // Fresh measurements each time: widening one syllable moves everything after it.
+      const a = marks[i].getBoundingClientRect();
+      const b = marks[i + 1].getBoundingClientRect();
+      if (Math.abs(a.top - b.top) > 2) continue; // different visual rows (the line wrapped)
+      const overlap = a.right + gap - b.left;
+      if (overlap > 0.5) {
+        const seg = marks[i].closest<HTMLElement>('.seg')!;
+        seg.style.paddingRight = `${overlap}px`;
+      }
+    }
   }
 }
 
 export function renderSheet(lines: SheetLine[], o: RenderOptions): DocumentFragment {
   const frag = document.createDocumentFragment();
-  lines.forEach((l, i) => frag.appendChild(renderLine(l, i, o)));
+  for (const l of lines) frag.appendChild(renderLine(l, o));
   return frag;
 }

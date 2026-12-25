@@ -20,7 +20,6 @@ export default defineConfig({
     proxy: {
       '/_ugwww': proxy('https://www.ultimate-guitar.com', '/_ugwww'),
       '/_ugtabs': proxy('https://tabs.ultimate-guitar.com', '/_ugtabs'),
-      '/_lrclib': proxy('https://lrclib.net', '/_lrclib'),
     },
   },
   build: { target: 'es2022', outDir: 'dist' },

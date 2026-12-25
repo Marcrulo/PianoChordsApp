@@ -8,7 +8,6 @@ export const MOBILE_UA =
 const DEV_PROXY: [string, string][] = [
   ['https://www.ultimate-guitar.com', '/_ugwww'],
   ['https://tabs.ultimate-guitar.com', '/_ugtabs'],
-  ['https://lrclib.net', '/_lrclib'],
 ];
 
 export const isNative = (): boolean => Capacitor.isNativePlatform();
@@ -44,8 +43,4 @@ export async function getText(url: string, headers: Record<string, string> = {})
   const res = await fetch(devUrl(url), { headers });
   if (!res.ok) throw new HttpError(res.status, url);
   return res.text();
-}
-
-export async function getJson<T>(url: string): Promise<T> {
-  return JSON.parse(await getText(url, { Accept: 'application/json' })) as T;
 }

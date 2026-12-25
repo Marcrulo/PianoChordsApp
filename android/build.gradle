@@ -21,8 +21,6 @@ allprojects {
     repositories {
         google()
         mavenCentral()
-        // NewPipeExtractor (experimental YouTube audio for on-device chord detection)
-        maven { url 'https://jitpack.io' }
     }
 }
 

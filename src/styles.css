@@ -1,4 +1,8 @@
 :root {
+  --k-new: #2f9e44;
+  --k-kept: #a8a59e;
+  --k-refinger: #e3b008;
+  --k-released: #d64545;
   --bg: #faf9f6;
   --surface: #ffffff;
   --surface-2: #f1efea;
@@ -8,7 +12,7 @@
   --accent: #2753c4;
   --accent-soft: #dbe4fb;
   --tone: #7d9cf0;
-  --ai: #9a4fcf;
+  --bass: #9a4fcf;
   --ok: #23874b;
   --bad: #c2453b;
   --warn: #a5620c;
@@ -32,7 +36,7 @@
     --accent: #8fb0ff;
     --accent-soft: #24345e;
     --tone: #4f6fbf;
-    --ai: #d29bff;
+    --bass: #d29bff;
     --ok: #63c98b;
     --bad: #ff8a80;
     --warn: #f0b46a;
@@ -45,6 +49,19 @@
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* App-like: taps on text never start a selection or the long-press callout (except in inputs). */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 html,
@@ -248,10 +265,11 @@ button {
 
 /* ---------- Song ---------- */
 .song-page {
-  padding-bottom: 120px;
+  padding-bottom: 24px;
 }
 
 .song-bar {
+  position: static; /* scrolls away with the song instead of staying pinned */
   padding-left: 4px;
   padding-right: 4px;
 }
@@ -274,71 +292,8 @@ button {
   font-size: 13px;
 }
 
-.toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-}
-
-.group {
-  display: flex;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.tb {
-  min-width: 44px;
-  height: 38px;
-  border: 0;
-  background: transparent;
-  font-size: 20px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.tb:active {
-  background: var(--surface-2);
-}
-
-.tb.small {
-  font-size: 14px;
-}
-
-.tval-btn {
-  min-width: 40px;
-  font-size: 15px;
-  font-variant-numeric: tabular-nums;
-  color: var(--accent);
-}
-
-.key {
-  color: var(--muted);
-  font-size: 14px;
-}
-
-.ai-banner {
-  margin: 0 12px 6px;
-  padding: 6px 10px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--ai) 12%, transparent);
-  font-size: 13px;
-}
-
-.ai-tag {
-  padding: 0 6px;
-  border-radius: 6px;
-  background: var(--ai);
-  color: var(--bg);
-  font-weight: 700;
-  font-size: 11px;
-}
-
 .sheet-text {
-  padding: 4px 16px 24px;
+  padding: 40px 16px 24px;
   line-height: 1.35;
 }
 
@@ -377,8 +332,18 @@ button {
 }
 
 .seg > .c {
+  position: relative;
   min-height: 1.3em;
   white-space: pre;
+}
+
+/* Chord names hang over the following lyric instead of widening their syllable;
+   fitChords() adds space only where two chords on the same row would collide. */
+.seg > .c > .chord,
+.seg > .c > .annot {
+  position: absolute;
+  left: 0;
+  padding-right: 0;
 }
 
 .seg > .l {
@@ -392,27 +357,9 @@ button {
   cursor: pointer;
 }
 
-.chord.ai {
-  color: var(--ai);
-  font-style: italic;
-  font-weight: 600;
-}
 
-.chord.ai.match {
-  text-decoration: underline 2px var(--ok);
-  text-underline-offset: 3px;
-}
 
-.chord.ai.miss {
-  text-decoration: underline dotted 2px var(--bad);
-  text-underline-offset: 3px;
-}
 
-.pair.suggested .chord.ai::after {
-  content: '?';
-  font-size: 0.7em;
-  opacity: 0.7;
-}
 
 .annot {
   color: var(--muted);
@@ -426,39 +373,109 @@ button {
   font-size: 0.95em;
 }
 
-/* ---------- Chord strip ---------- */
-.chord-strip {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 9;
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  padding: 8px 12px calc(8px + var(--safe-bottom));
+/* ---------- Chord tooltip ---------- */
+.popover {
+  position: absolute;
+  z-index: 15;
+  padding: 10px 12px 8px;
   background: var(--surface);
-  border-top: 1px solid var(--line);
-  scrollbar-width: none;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.12s, transform 0.12s;
 }
 
-.strip-chord {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg);
+.popover.show {
+  opacity: 1;
+  transform: none;
+}
+
+.popover-arrow {
+  position: absolute;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  transform: rotate(45deg);
+}
+
+.chord-tip-body {
   cursor: pointer;
 }
 
-.strip-name {
+.tip-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.tip-name {
   font-weight: 700;
+  font-size: 17px;
   color: var(--accent);
-  font-size: 15px;
+}
+
+.tip-notes {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.tip-kb-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tip-step {
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 1;
+}
+
+.tip-step.off {
+  visibility: hidden;
+}
+
+.keyboard.tip-kb {
+  display: block;
+  width: min(calc(var(--white-keys, 14) * 20px), calc(100vw - 80px));
+  height: auto;
+}
+
+.keyboard .mark.k-new {
+  fill: var(--k-new);
+}
+
+.keyboard .mark.k-kept {
+  fill: var(--k-kept);
+}
+
+.keyboard .mark.k-refinger {
+  fill: var(--k-refinger);
+}
+
+.keyboard .mark.k-released {
+  fill: var(--k-released);
+}
+
+.keyboard .fng {
+  font: 800 11px system-ui, sans-serif;
+  fill: #fff;
+}
+
+.keyboard .fng-b {
+  font-size: 9px;
+}
+
+.tip-open {
+  background: var(--accent-soft);
+  border-radius: 4px;
 }
 
 /* ---------- Keyboard ---------- */
@@ -481,7 +498,7 @@ button {
 }
 
 .keyboard .on.bass {
-  fill: var(--ai);
+  fill: var(--bass);
 }
 
 .keyboard .lbl {
@@ -494,8 +511,13 @@ button {
 }
 
 .keyboard.mini {
-  width: 96px;
+  width: calc(var(--white-keys, 14) * 7px);
   height: 28px;
+}
+
+.keyboard .on.held {
+  stroke: var(--text);
+  stroke-width: 2.5;
 }
 
 .keyboard.big {
@@ -559,6 +581,42 @@ button {
   font-size: 17px;
 }
 
+.voicing-info {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.moves-title {
+  margin: 16px 0 6px;
+  font-size: 15px;
+}
+
+.moves {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.moves li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.move-to {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.move-count,
+.move-sub {
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .legend {
   color: var(--muted);
   font-size: 13px;
@@ -581,7 +639,7 @@ button {
 }
 
 .dot.bass {
-  background: var(--ai);
+  background: var(--bass);
 }
 
 .hint {
@@ -618,97 +676,6 @@ button {
 
 .btn:disabled {
   opacity: 0.5;
-}
-
-/* ---------- Experimental panel ---------- */
-.exp h2 {
-  margin: 0 0 4px;
-  font-size: 20px;
-}
-
-.badge {
-  vertical-align: middle;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ai) 18%, transparent);
-  color: var(--ai);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.seg-ctl {
-  display: flex;
-  margin: 12px 0;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--surface-2);
-}
-
-.seg-ctl button {
-  flex: 1;
-  padding: 8px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  font-weight: 600;
-  font-size: 14px;
-  cursor: pointer;
-}
-
-.seg-ctl button.on {
-  background: var(--surface);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
-}
-
-.stats {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 8px 14px;
-  margin: 8px 0 12px;
-  font-size: 14px;
-}
-
-.stats dt {
-  color: var(--muted);
-}
-
-.stats dd {
-  margin: 0;
-}
-
-.timeline summary {
-  cursor: pointer;
-  color: var(--muted);
-  font-size: 14px;
-}
-
-.tl {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 8px;
-  font-size: 13px;
-}
-
-.tl-item {
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: var(--surface-2);
-}
-
-.row-btns {
-  display: flex;
-  gap: 8px;
-  margin-top: 14px;
-}
-
-.step {
-  color: var(--muted);
-}
-
-progress {
-  width: 100%;
-  accent-color: var(--ai);
 }
 
 /* ---------- Misc ---------- */
@@ -755,4 +722,11 @@ progress {
 
 [hidden] {
   display: none !important;
+}
+
+/* Keep labels readable on the light diff colours (yellow, grey). */
+.chord-tip .keyboard text {
+  paint-order: stroke;
+  stroke: rgb(0 0 0 / 0.4);
+  stroke-width: 2px;
 }

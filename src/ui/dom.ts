@@ -58,6 +58,54 @@ export function openSheet(content: HTMLElement, cls = ''): () => void {
   return close;
 }
 
+let closeOpenPopover: (() => void) | null = null;
+
+/**
+ * Tooltip-style popover anchored above an element, in document coordinates so it scrolls with the
+ * page. Closes on any tap outside,
+ * on the back button, or when another popover opens.
+ */
+export function openPopover(anchor: HTMLElement, content: HTMLElement, cls = ''): () => void {
+  const toggleOff = anchor.classList.contains('tip-open');
+  closeOpenPopover?.();
+  if (toggleOff) return () => {}; // tapping the same anchor again just closes it
+  const pop = h('div', { class: `popover ${cls}`, role: 'tooltip' }, content);
+  const arrow = h('div', { class: 'popover-arrow' });
+  pop.append(arrow);
+  document.body.append(pop);
+
+  const a = anchor.getBoundingClientRect();
+  const p = pop.getBoundingClientRect();
+  const margin = 8;
+  const gap = 10;
+  // Always above the anchor (it may overlap the sticky header); never past the top of the document.
+  const left = Math.min(Math.max(margin, a.left + a.width / 2 - p.width / 2), window.innerWidth - p.width - margin);
+  pop.style.left = `${left + window.scrollX}px`;
+  pop.style.top = `${Math.max(margin, a.top + window.scrollY - gap - p.height)}px`;
+  arrow.style.left = `${Math.min(Math.max(14, a.left + a.width / 2 - left), p.width - 14)}px`;
+  anchor.classList.add('tip-open');
+
+  // A tap elsewhere closes it; a scroll gesture produces no click, so scrolling keeps it open.
+  const onTap = (e: MouseEvent) => {
+    const t = e.target as Node;
+    if (!pop.contains(t) && !anchor.contains(t)) close();
+  };
+  const close = () => {
+    const i = overlays.indexOf(close);
+    if (i >= 0) overlays.splice(i, 1);
+    if (closeOpenPopover === close) closeOpenPopover = null;
+    document.removeEventListener('click', onTap, true);
+    anchor.classList.remove('tip-open');
+    pop.classList.remove('show');
+    setTimeout(() => pop.remove(), 150);
+  };
+  document.addEventListener('click', onTap, true);
+  requestAnimationFrame(() => pop.classList.add('show'));
+  overlays.push(close);
+  closeOpenPopover = close;
+  return close;
+}
+
 /** Close the topmost overlay. Returns false if none was open. */
 export function closeTopOverlay(): boolean {
   const close = overlays[overlays.length - 1];
@@ -69,7 +117,6 @@ export function closeTopOverlay(): boolean {
 export const icon = {
   back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg>',
   star: '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" /></svg>',
-  more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
   heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
