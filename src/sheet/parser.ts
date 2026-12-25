@@ -95,6 +95,30 @@ export function parseSheet(content: string): SheetLine[] {
   return out.filter((l, i) => !(l.kind === 'blank' && out[i - 1]?.kind === 'blank'));
 }
 
+/** Section headers that hold notes about the sheet rather than music. */
+const INFO_RE = /^\W*(chords?|tuning|capo|key|tonality|tempo|bpm|notes?|info|legend|strumming|difficulty)\b/i;
+/** Unbracketed part names, e.g. "Intro:" or "Verse 1". */
+const PART_RE = /^\W*(intro|verse|chorus|pre-?chorus|bridge|refrain|hook|instrumental|interlude|solo|riff)\s*\d*\W*$/i;
+/** A fret shape such as x32010 or 0-2-2-1-0-0, as used in chord legends. */
+const SHAPE_RE = /^\W*[x\d](-?[x\d]){3,}\W*$/i;
+
+/** True if a line starts the song itself, as opposed to credits, links, capo notes or chord legends. */
+function startsSong(l: SheetLine): boolean {
+  if (l.kind === 'section') return !INFO_RE.test(l.name);
+  if (l.kind === 'lyric') return PART_RE.test(l.text);
+  if (l.kind === 'blank') return false;
+  const words = l.tokens.filter((t) => !t.chord);
+  if (words.some((t) => t.text === '=' || SHAPE_RE.test(t.text))) return false;
+  if (words.length && !l.tokens[0].chord && INFO_RE.test(l.tokens[0].text)) return false;
+  return words.length <= l.tokens.length - words.length; // otherwise prose that mentions a chord
+}
+
+/** Drop everything the uploader wrote before the song: title, credits, links, tuning, chord legends. */
+export function stripIntro(lines: SheetLine[]): SheetLine[] {
+  const start = lines.findIndex(startsSong);
+  return start < 0 ? lines : lines.slice(start);
+}
+
 /** Distinct chord names in order of first appearance. */
 export function distinctChords(lines: SheetLine[]): string[] {
   const seen = new Set<string>();

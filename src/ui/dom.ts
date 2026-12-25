@@ -35,29 +35,6 @@ export function toast(message: string, ms = 2600): void {
 /** Stack of open overlays, so the Android back button can close the topmost one. */
 const overlays: (() => void)[] = [];
 
-export function openSheet(content: HTMLElement, cls = ''): () => void {
-  const backdrop = h('div', { class: 'backdrop' });
-  const sheet = h('div', { class: `sheet ${cls}`, role: 'dialog' }, h('div', { class: 'grab' }), content);
-  const close = () => {
-    const i = overlays.indexOf(close);
-    if (i >= 0) overlays.splice(i, 1);
-    backdrop.classList.remove('show');
-    sheet.classList.remove('show');
-    setTimeout(() => {
-      backdrop.remove();
-      sheet.remove();
-    }, 250);
-  };
-  backdrop.addEventListener('click', close);
-  document.body.append(backdrop, sheet);
-  requestAnimationFrame(() => {
-    backdrop.classList.add('show');
-    sheet.classList.add('show');
-  });
-  overlays.push(close);
-  return close;
-}
-
 let closeOpenPopover: (() => void) | null = null;
 
 /**
@@ -116,6 +93,7 @@ export function closeTopOverlay(): boolean {
 
 export const icon = {
   back: '<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M5 9l7 7 7-7" /></svg>',
   star: '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" /></svg>',
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
   heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>',

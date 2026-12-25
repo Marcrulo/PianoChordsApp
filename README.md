@@ -7,14 +7,16 @@ This is the **TypeScript prototype** (Vite + Capacitor). Once it is approved, it
 
 ## Features
 
-- Search (chords only; versions of a song are grouped and ranked by votes)
-- Chords above lyrics, wrapping cleanly on narrow screens
+- Search (chords only; the three most-voted versions of a song are listed as separate entries)
+- Recent songs on the start screen
+- Chords above lyrics, wrapping cleanly on narrow screens; the uploader's text before the song is left out
+- The screen stays on while a song is open; a slim bar at the bottom scrolls down almost a full page
 - Transpose −/+ with key-aware sharp/flat spelling, plus text size controls
 - **Smooth voicings**: every chord is shown in the inversion that makes the song's chord changes easiest
   for the left hand (shared notes stay under the same finger, the others move as little as possible).
   See [Smooth voicings](#smooth-voicings).
-- Piano keyboard for every chord (strip at the bottom; tap a chord for a large, labelled keyboard, its
-  fingering, and what the hand does for each chord that follows it in the song)
+- Piano keyboard for every chord: tap a chord to see its keys and fingering, coloured by what changes from the
+  previous chord; tap the left or right half of the popover to step to the previous or next chord
 - Favorites stored on the device with the full sheet, so they open offline
 
 ## Project layout
@@ -28,7 +30,7 @@ src/
   sheet/render.ts        lines -> DOM (chord segments over lyrics)
   piano/voicing.ts       inversion candidates, finger-move cost, song-wide voicing optimisation
   piano/keyboard.ts      SVG keyboard (cropped to the keys in use)
-  store/                 Preferences/localStorage, favorites
+  store/                 Preferences/localStorage, favorites, recent songs
   ui/                    views (search, song, favorites)
 android/                 Capacitor Android project
 test/                    Vitest suites + saved HTML fixtures
@@ -101,5 +103,5 @@ The whole flow was checked on it: search, song, favorite, and offline reopen in 
    (branch and bound) and by coordinate descent when a song has very many distinct chords.
 
 Result for C G Am F: C E G → B D G → C E A → C F A. For A ↔ E: C# E A ↔ B E G#, with the shared E held.
-Voicings are recomputed after transposing. Tap a chord to see its left-hand fingering (5 = little finger, lowest note first) and, for each chord that follows it,
-how many fingers move and which notes are kept (outlined on the small keyboard).
+Voicings are recomputed after transposing. Tap a chord to see its left-hand fingering (5 = little finger) and
+which keys are new, kept, re-fingered or released compared with the previous chord.

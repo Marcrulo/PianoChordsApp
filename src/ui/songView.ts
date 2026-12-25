@@ -2,19 +2,17 @@ import { formatChord, keyPrefersFlats, noteName, parseChord, spellingForTranspos
 import { renderKeyboard } from '../piano/keyboard';
 import {
   chordDiff,
-  fingering,
-  INVERSION_NAMES,
-  moveBetween,
   smoothVoicings,
   standaloneVoicing,
   type SmoothResult,
   type Voicing,
 } from '../piano/voicing';
 import { fetchSong, type Song } from '../scraper/ug';
-import { chordSequence, distinctChords, parseSheet } from '../sheet/parser';
+import { chordSequence, distinctChords, parseSheet, stripIntro } from '../sheet/parser';
 import { fitChords, renderSheet } from '../sheet/render';
 import { getFavorite, removeFavorite, saveFavorite } from '../store/favorites';
-import { clear, h, icon, iconButton, openPopover, openSheet, toast } from './dom';
+import { addRecent } from '../store/recents';
+import { clear, h, icon, iconButton, openPopover, toast } from './dom';
 
 const memCache = new Map<string, Song>();
 async function loadSong(url: string): Promise<{ song: Song; favorite: boolean }> {
@@ -58,79 +56,10 @@ function voicingFor(name: string, c: Chord, ctx: VoicingContext): Voicing | null
   return v && respell(v, ctx.flats);
 }
 
-const midis = (v: Voicing) => v.notes.map((n) => n.midi);
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
-
-function openChordSheet(name: string, ctx: VoicingContext): void {
-  const c = parseChord(name);
-  const content = h('div', { class: 'chord-detail' });
-  const v = c ? voicingFor(name, c, ctx) : null;
-  if (!c || !v) {
-    content.append(h('h2', {}, name), h('p', {}, 'Not a recognised chord.'));
-    openSheet(content, 'chord-sheet');
-    return;
-  }
-  const span: [number, number] = [Math.min(ctx.span[0], v.notes[0].midi), Math.max(ctx.span[1], v.notes[v.notes.length - 1].midi)];
-  content.append(
-    h('h2', {}, formatChord(c)),
-    h('p', { class: 'notes' }, v.notes.map((n) => `${n.name}${Math.floor(n.midi / 12) - 1}`).join(' · ')),
-    h(
-      'p',
-      { class: 'voicing-info' },
-      c.bass !== undefined ? `${v.notes[0].name} in the bass` : INVERSION_NAMES[v.inversion] ?? '',
-      ` · left hand ${fingering(v).join('-')}`,
-    ),
-    renderKeyboard(v.notes, { span, labels: true, className: 'big' }),
-    h(
-      'p',
-      { class: 'legend' },
-      h('span', { class: 'dot root' }),
-      ' root  ',
-      h('span', { class: 'dot tone' }),
-      ' chord tone',
-      c.bass !== undefined ? h('span', {}, '  ', h('span', { class: 'dot bass' }), ' bass') : null,
-    ),
-  );
-  if (!c.understood) content.append(h('p', { class: 'hint' }, `“${c.suffix}” isn’t fully recognised; showing the basic triad.`));
-
-  // Where this chord goes next in the song, and what the hand has to do.
-  const next = [...(ctx.transitions.get(name) ?? new Map<string, number>())].sort((a, b) => b[1] - a[1]).slice(0, 4);
-  if (next.length) {
-    const list = h('ul', { class: 'moves' });
-    for (const [to, count] of next) {
-      const tv = ctx.voicings.get(to);
-      if (!tv) continue;
-      const mv = moveBetween(midis(v), midis(tv));
-      const keep = tv.notes.filter((n) => mv.held.includes(n.midi)).map((n) => n.name);
-      list.append(
-        h(
-          'li',
-          {},
-          h(
-            'div',
-            { class: 'move-text' },
-            h('span', { class: 'move-to' }, `→ ${to}`),
-            h('span', { class: 'move-count' }, ` ×${count}`),
-            h(
-              'div',
-              { class: 'move-sub' },
-              mv.moved === 0 ? 'no fingers move' : `move ${plural(mv.moved, 'finger')}`,
-              keep.length ? ` · keep ${keep.join(' ')}` : '',
-            ),
-          ),
-          renderKeyboard(tv.notes, { span, className: 'mini', held: mv.held }),
-        ),
-      );
-    }
-    content.append(h('h3', { class: 'moves-title' }, 'Next in this song'), list);
-  }
-  openSheet(content, 'chord-sheet');
-}
-
 /**
  * Small popover above (or below) the tapped chord: name + keyboard coloured like a diff against the
  * chord played before it (green press, grey stay, yellow same key / new finger, red lift).
- * Tap it for the full details.
+ * Tap its left half for the previous chord, its right half for the next.
  */
 function openChordTip(
   anchor: HTMLElement,
@@ -170,15 +99,11 @@ function openChordTip(
       ),
     );
   }
-  const close = openPopover(anchor, content, 'chord-tip');
-  // Tap the left third for the previous chord, the right third for the next, the middle for details.
+  openPopover(anchor, content, 'chord-tip');
   content.addEventListener('click', (e) => {
     const r = content.getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width;
-    if (x < 1 / 3) return void setTimeout(() => onStep(-1));
-    if (x > 2 / 3) return void setTimeout(() => onStep(1));
-    close();
-    openChordSheet(name, ctx);
+    const step = e.clientX < r.left + r.width / 2 ? -1 : 1;
+    setTimeout(() => onStep(step));
   });
 }
 
@@ -190,6 +115,29 @@ function previousChord(sheet: HTMLElement, el: HTMLElement): string | null {
     if (n && n !== el.dataset.chord) return n;
   }
   return null;
+}
+
+/** How much of the previous screen stays visible after paging down: about two chord + lyric lines. */
+const PAGE_OVERLAP_PX = 100;
+
+/** Slim bar fixed to the bottom of the screen: tap to move down almost a full page. */
+function pageBar(): HTMLElement {
+  let target: number | null = null; // where a scroll still in progress will end
+  const bar = h('button', {
+    class: 'page-bar',
+    'aria-label': 'Next page',
+    onclick: () => {
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      const page = bar.getBoundingClientRect().top - PAGE_OVERLAP_PX;
+      // Quick repeated taps each count as a full page.
+      target = Math.min(max, (target ?? window.scrollY) + Math.max(page, PAGE_OVERLAP_PX));
+      document.addEventListener('scrollend', () => (target = null), { once: true });
+      if (Math.abs(target - window.scrollY) < 1) target = null;
+      else window.scrollTo({ top: target, behavior: 'smooth' });
+    },
+  });
+  bar.innerHTML = icon.down;
+  return bar;
 }
 
 export async function songView(root: HTMLElement, url: string): Promise<void> {
@@ -213,7 +161,8 @@ export async function songView(root: HTMLElement, url: string): Promise<void> {
   }
 
   const song = loaded.song;
-  const lines = parseSheet(song.content);
+  void addRecent(song);
+  const lines = stripIntro(parseSheet(song.content));
   let favorite = loaded.favorite;
 
   // Title + favorite.
@@ -246,7 +195,7 @@ export async function songView(root: HTMLElement, url: string): Promise<void> {
       if (!next) return;
       // Keep the chord (and the tooltip above it) on screen.
       const r = next.getBoundingClientRect();
-      if (r.top < 160 || r.bottom > window.innerHeight - 40) next.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (r.top < 160 || r.bottom > window.innerHeight - 100) next.scrollIntoView({ block: 'center', behavior: 'smooth' });
       showTip(next);
     }, i > 0, i < all.length - 1);
   }
@@ -261,7 +210,7 @@ export async function songView(root: HTMLElement, url: string): Promise<void> {
   void document.fonts?.ready.then(() => sheet.isConnected && fitChords(sheet));
 
   clear(body);
-  body.append(sheet);
+  body.append(sheet, pageBar());
   sheet.append(renderSheet(lines, { transpose: 0, preferFlats: spellingForTranspose(keyRef, 0) }));
   fitChords(sheet);
 }

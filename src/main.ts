@@ -2,6 +2,7 @@ import { App } from '@capacitor/app';
 import { isNative } from './net/http';
 import { clear, closeTopOverlay, h, icon } from './ui/dom';
 import { favoritesView } from './ui/favoritesView';
+import { keepScreenOn } from './ui/screen';
 import { searchView } from './ui/searchView';
 import { songView } from './ui/songView';
 
@@ -29,6 +30,7 @@ async function route(): Promise<void> {
   view.className = 'view';
   view.append(fresh);
   tabs.hidden = path === '/song';
+  void keepScreenOn(path === '/song');
   tabs.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + path));
   window.scrollTo(0, 0);
 
